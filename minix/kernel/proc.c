@@ -1793,23 +1793,33 @@ static struct proc * pick_proc(void)
   register struct proc *rp;			/* process to run */
   struct proc **rdy_head;
   int q;				/* iterate over queues */
+  struct proc *best_proc = NULL;
+  u64_t best_time = 0;
+  int found = 0;
 
   /* Check each of the scheduling queues for ready processes. The number of
    * queues is defined in proc.h, and priorities are set in the task table.
    * If there are no processes ready to run, return NULL.
    */
   rdy_head = get_cpulocal_var(run_q_head);
-  for (q=0; q < NR_SCHED_QUEUES; q++) {	
-	if(!(rp = rdy_head[q])) {
-		TRACE(VF_PICKPROC, printf("cpu %d queue %d empty\n", cpuid, q););
-		continue;
+	for (q=0; q < NR_SCHED_QUEUES; q++) {
+		if(!(rp = rdy_head[q])) {
+			TRACE(VF_PICKPROC, printf("cpu %d queue %d empty\n", cpuid, q););
+			continue;
+		}
+		for (; rp; rp = rp->p_nextready) {
+			if (!proc_is_runnable(rp))
+				continue;
+			if (!found || rp->p_cpu_time_left < best_time) {
+				best_time = rp->p_cpu_time_left;
+				best_proc = rp;
+				found = 1;
+			}
+		}
 	}
-	assert(proc_is_runnable(rp));
-	if (priv(rp)->s_flags & BILLABLE)	 	
-		get_cpulocal_var(bill_ptr) = rp; /* bill for system time */
-	return rp;
-  }
-  return NULL;
+	  if (best_proc && (priv(best_proc)->s_flags & BILLABLE))
+			get_cpulocal_var(bill_ptr) = best_proc; /* bill for system time */
+		return best_proc;
 }
 
 /*===========================================================================*

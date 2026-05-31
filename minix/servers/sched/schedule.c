@@ -96,9 +96,13 @@ int do_noquantum(message *m_ptr)
 	}
 
 	rmp = &schedproc[proc_nr_n];
-	if (rmp->priority < MIN_USER_Q) {
-		rmp->priority += 1; /* lower priority */
+	if (rmp->tempo_estimado > rmp->time_slice) {
+		rmp->tempo_estimado -= rmp->time_slice;
+	} else {
+		rmp->tempo_estimado = 0;
 	}
+	rmp->priority = USER_Q;
+	rmp->time_slice = rmp->tempo_estimado ? rmp->tempo_estimado : DEFAULT_USER_TIME_SLICE;
 
 	if ((rv = schedule_process_local(rmp)) != OK) {
 		return rv;
@@ -160,10 +164,13 @@ int do_start_scheduling(message *m_ptr)
 	/* Populate process slot */
 	rmp->endpoint     = m_ptr->m_lsys_sched_scheduling_start.endpoint;
 	rmp->parent       = m_ptr->m_lsys_sched_scheduling_start.parent;
-	rmp->max_priority = m_ptr->m_lsys_sched_scheduling_start.maxprio;
-	if (rmp->max_priority >= NR_SCHED_QUEUES) {
+	if (m_ptr->m_lsys_sched_scheduling_start.maxprio >= NR_SCHED_QUEUES) {
 		return EINVAL;
 	}
+	rmp->max_priority = USER_Q;
+	rmp->priority = USER_Q;
+	rmp->time_slice = DEFAULT_USER_TIME_SLICE;
+	rmp->tempo_estimado = DEFAULT_USER_TIME_SLICE;
 
 	/* Inherit current priority and time slice from parent. Since there
 	 * is currently only one scheduler scheduling the whole system, this
@@ -173,6 +180,7 @@ int do_start_scheduling(message *m_ptr)
 		   process scheduled, and the parent of itself. */
 		rmp->priority   = USER_Q;
 		rmp->time_slice = DEFAULT_USER_TIME_SLICE;
+		rmp->tempo_estimado = DEFAULT_USER_TIME_SLICE;
 
 		/*
 		 * Since kernel never changes the cpu of a process, all are
@@ -192,8 +200,8 @@ int do_start_scheduling(message *m_ptr)
 		/* We have a special case here for system processes, for which
 		 * quanum and priority are set explicitly rather than inherited 
 		 * from the parent */
-		rmp->priority   = rmp->max_priority;
 		rmp->time_slice = m_ptr->m_lsys_sched_scheduling_start.quantum;
+		rmp->tempo_estimado = rmp->time_slice;
 		break;
 		
 	case SCHEDULING_INHERIT:
@@ -204,8 +212,8 @@ int do_start_scheduling(message *m_ptr)
 				&parent_nr_n)) != OK)
 			return rv;
 
-		rmp->priority = schedproc[parent_nr_n].priority;
 		rmp->time_slice = schedproc[parent_nr_n].time_slice;
+		rmp->tempo_estimado = rmp->time_slice;
 		break;
 		
 	default: 
@@ -254,9 +262,7 @@ int do_start_scheduling(message *m_ptr)
 int do_nice(message *m_ptr)
 {
 	struct schedproc *rmp;
-	int rv;
 	int proc_nr_n;
-	unsigned new_q, old_q, old_max_q;
 
 	/* check who can send you requests */
 	if (!accept_message(m_ptr))
@@ -269,26 +275,15 @@ int do_nice(message *m_ptr)
 	}
 
 	rmp = &schedproc[proc_nr_n];
-	new_q = m_ptr->m_pm_sched_scheduling_set_nice.maxprio;
-	if (new_q >= NR_SCHED_QUEUES) {
+	if (m_ptr->m_pm_sched_scheduling_set_nice.maxprio >= NR_SCHED_QUEUES) {
 		return EINVAL;
 	}
 
-	/* Store old values, in case we need to roll back the changes */
-	old_q     = rmp->priority;
-	old_max_q = rmp->max_priority;
-
 	/* Update the proc entry and reschedule the process */
-	rmp->max_priority = rmp->priority = new_q;
+	rmp->max_priority = USER_Q;
+	rmp->priority = USER_Q;
 
-	if ((rv = schedule_process_local(rmp)) != OK) {
-		/* Something went wrong when rescheduling the process, roll
-		 * back the changes to proc struct */
-		rmp->priority     = old_q;
-		rmp->max_priority = old_max_q;
-	}
-
-	return rv;
+	return schedule_process_local(rmp);
 }
 
 /*===========================================================================*
