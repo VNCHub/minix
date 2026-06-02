@@ -97,8 +97,13 @@ int do_noquantum(message *m_ptr)
 
 	rmp = &schedproc[proc_nr_n];
 
-	/* Lottery keeps user processes in USER_Q; fairness is by tickets. */
-	rmp->priority = USER_Q;
+	if (is_system_proc(rmp)) {
+		if (rmp->priority < MIN_USER_Q)
+			rmp->priority += 1; /* lower priority */
+	} else {
+		/* Lottery keeps user processes in USER_Q; fairness is by tickets. */
+		rmp->priority = USER_Q;
+	}
 
 	if ((rv = schedule_process_local(rmp)) != OK) {
 		return rv;
@@ -160,8 +165,9 @@ int do_start_scheduling(message *m_ptr)
 	/* Populate process slot */
 	rmp->endpoint     = m_ptr->m_lsys_sched_scheduling_start.endpoint;
 	rmp->parent       = m_ptr->m_lsys_sched_scheduling_start.parent;
-	rmp->max_priority = USER_Q;
-	rmp->priority = USER_Q;
+	rmp->max_priority = is_system_proc(rmp) ?
+		m_ptr->m_lsys_sched_scheduling_start.maxprio : USER_Q;
+	rmp->priority = is_system_proc(rmp) ? rmp->max_priority : USER_Q;
 	rmp->time_slice = DEFAULT_USER_TIME_SLICE;
 	rmp->tickets = 100;
 	if (rmp->max_priority >= NR_SCHED_QUEUES) {
@@ -196,7 +202,7 @@ int do_start_scheduling(message *m_ptr)
 		/* We have a special case here for system processes, for which
 		 * quanum and priority are set explicitly rather than inherited 
 		 * from the parent */
-		rmp->priority   = USER_Q;
+		rmp->priority = is_system_proc(rmp) ? rmp->max_priority : USER_Q;
 		rmp->time_slice = m_ptr->m_lsys_sched_scheduling_start.quantum;
 		rmp->tickets = 100;
 		break;
@@ -209,7 +215,8 @@ int do_start_scheduling(message *m_ptr)
 				&parent_nr_n)) != OK)
 			return rv;
 
-		rmp->priority = USER_Q;
+		rmp->priority = is_system_proc(rmp) ?
+			schedproc[parent_nr_n].priority : USER_Q;
 		rmp->time_slice = schedproc[parent_nr_n].time_slice;
 		rmp->tickets = schedproc[parent_nr_n].tickets;
 		break;
@@ -277,6 +284,25 @@ int do_nice(message *m_ptr)
 
 	rmp = &schedproc[proc_nr_n];
 	nice = m_ptr->m_pm_sched_scheduling_set_nice.maxprio;
+
+	if (is_system_proc(rmp)) {
+		unsigned old_q, old_max_q;
+
+		if ((unsigned)nice >= NR_SCHED_QUEUES)
+			return EINVAL;
+
+		old_q = rmp->priority;
+		old_max_q = rmp->max_priority;
+
+		rmp->max_priority = rmp->priority = (unsigned)nice;
+
+		if ((rv = schedule_process_local(rmp)) != OK) {
+			rmp->priority = old_q;
+			rmp->max_priority = old_max_q;
+		}
+
+		return rv;
+	}
 
 	if (nice < -20)
 		nice = -20;

@@ -1814,10 +1814,32 @@ static struct proc * pick_proc(void)
 	return rp;
   }
 
+  /*
+   * Keep deterministic behavior for privileged system services that may
+   * still be in USER_Q or below.
+   */
+  for (q = USER_Q; q < NR_SCHED_QUEUES; q++) {
+	for (rp = rdy_head[q]; rp != NULL; rp = rp->p_nextready) {
+		if (!proc_is_runnable(rp))
+			continue;
+
+		if (!(priv(rp)->s_flags & SYS_PROC))
+			continue;
+
+		if (priv(rp)->s_flags & BILLABLE)
+			get_cpulocal_var(bill_ptr) = rp;
+
+		return rp;
+	}
+  }
+
   /* Sum tickets for runnable user queues. */
   for (q = USER_Q; q < NR_SCHED_QUEUES; q++) {
 	for (rp = rdy_head[q]; rp != NULL; rp = rp->p_nextready) {
 		if (!proc_is_runnable(rp))
+			continue;
+
+		if (priv(rp)->s_flags & SYS_PROC)
 			continue;
 
 		if (rp->p_tickets == 0)
@@ -1837,6 +1859,9 @@ static struct proc * pick_proc(void)
   for (q = USER_Q; q < NR_SCHED_QUEUES; q++) {
 	for (rp = rdy_head[q]; rp != NULL; rp = rp->p_nextready) {
 		if (!proc_is_runnable(rp))
+			continue;
+
+		if (priv(rp)->s_flags & SYS_PROC)
 			continue;
 
 		ticket_counter += rp->p_tickets;
