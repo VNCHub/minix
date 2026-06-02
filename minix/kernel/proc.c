@@ -133,6 +133,7 @@ void proc_init(void)
 		rp->p_endpoint = _ENDPOINT(0, rp->p_nr); /* generation no. 0 */
 		rp->p_scheduler = NULL;		/* no user space scheduler */
 		rp->p_priority = 0;		/* no priority */
+		rp->p_tickets = 100;		/* default lottery tickets */
 		rp->p_quantum_size_ms = 0;	/* no quantum size */
 
 		/* arch-specific initialization */
@@ -1793,22 +1794,64 @@ static struct proc * pick_proc(void)
   register struct proc *rp;			/* process to run */
   struct proc **rdy_head;
   int q;				/* iterate over queues */
+  unsigned int total_tickets = 0;
+  unsigned int winning_ticket;
+  unsigned int ticket_counter = 0;
+  u64_t tsc;
 
-  /* Check each of the scheduling queues for ready processes. The number of
-   * queues is defined in proc.h, and priorities are set in the task table.
-   * If there are no processes ready to run, return NULL.
-   */
   rdy_head = get_cpulocal_var(run_q_head);
-  for (q=0; q < NR_SCHED_QUEUES; q++) {	
-	if(!(rp = rdy_head[q])) {
-		TRACE(VF_PICKPROC, printf("cpu %d queue %d empty\n", cpuid, q););
+
+  /* Keep strict priority for critical queues above USER_Q. */
+  for (q = 0; q < USER_Q; q++) {
+	if (!(rp = rdy_head[q])) {
+		TRACE(VF_PICKPROC, printf("cpu %d queue %d empty\n", cpuid, q);;)
 		continue;
 	}
+
 	assert(proc_is_runnable(rp));
-	if (priv(rp)->s_flags & BILLABLE)	 	
+	if (priv(rp)->s_flags & BILLABLE)
 		get_cpulocal_var(bill_ptr) = rp; /* bill for system time */
 	return rp;
   }
+
+  /* Sum tickets for runnable user queues. */
+  for (q = USER_Q; q < NR_SCHED_QUEUES; q++) {
+	for (rp = rdy_head[q]; rp != NULL; rp = rp->p_nextready) {
+		if (!proc_is_runnable(rp))
+			continue;
+
+		if (rp->p_tickets == 0)
+			rp->p_tickets = 100;
+
+		total_tickets += rp->p_tickets;
+	}
+  }
+
+  if (total_tickets == 0)
+	return NULL;
+
+  read_tsc_64(&tsc);
+  winning_ticket = (unsigned int)(tsc % total_tickets);
+
+  /* Find owner of the winning ticket. */
+  for (q = USER_Q; q < NR_SCHED_QUEUES; q++) {
+	for (rp = rdy_head[q]; rp != NULL; rp = rp->p_nextready) {
+		if (!proc_is_runnable(rp))
+			continue;
+
+		ticket_counter += rp->p_tickets;
+
+		if (ticket_counter > winning_ticket) {
+			assert(proc_is_runnable(rp));
+
+			if (priv(rp)->s_flags & BILLABLE)
+				get_cpulocal_var(bill_ptr) = rp;
+
+			return rp;
+		}
+	}
+  }
+
   return NULL;
 }
 
